@@ -55,34 +55,62 @@ def _repeat_pad_jagged_kernel(content, offsets, out):
             out[i, j] = content[start + j % length]
 
 
+#def _get_content_and_offsets(a):
+#    """Extract flat content and offsets from a 1-level jagged awkward array. Returns None if not applicable."""
+#    try:
+#        layout = a.layout
+#        # IndexedArray reorders/filters its content (e.g., after `table[selected]`),
+#        # so naively unwrapping it would yield the underlying array's offsets and silently
+#        # drop the index. Materialize via ak.to_packed to get a true ListOffsetArray.
+#        if isinstance(layout, (ak.contents.IndexedArray, ak.contents.IndexedOptionArray)):
+#            layout = ak.to_packed(a).layout
+#        # unwrap remaining wrappers that don't have offsets (e.g. VirtualArray)
+#        while not hasattr(layout, "offsets"):
+#            if isinstance(layout, (ak.contents.IndexedArray, ak.contents.IndexedOptionArray)):
+#                return None
+#            if hasattr(layout, "content"):
+#                layout = layout.content
+#            else:
+#                return None
+#        offsets = np.asarray(layout.offsets.data)
+#        inner = layout.content
+#        # get the raw numpy data from the NumpyArray content
+#        content = np.asarray(inner.data)
+#        #content = np.asarray(inner.content.data)
+#        if content.ndim != 1:
+#            return None
+#        return content, offsets
+#    except Exception:
+#        return None
+
+## CLAUDE suggestion
+
+def _strip_option(layout):
+    """Remove option types from a packed layout, only if no value is missing."""
+    if layout.is_option:
+        if np.any(layout.mask_as_bool(valid_when=False)):
+            raise ValueError('missing values')
+        return _strip_option(layout.project())
+    if layout.is_list:
+        layout = layout.to_ListOffsetArray64(True)
+        return ak.contents.ListOffsetArray(layout.offsets, _strip_option(layout.content[:layout.offsets[-1]]))
+    return layout
+
+
 def _get_content_and_offsets(a):
     """Extract flat content and offsets from a 1-level jagged awkward array. Returns None if not applicable."""
     try:
-        layout = a.layout
-        # IndexedArray reorders/filters its content (e.g., after `table[selected]`),
-        # so naively unwrapping it would yield the underlying array's offsets and silently
-        # drop the index. Materialize via ak.to_packed to get a true ListOffsetArray.
-        if isinstance(layout, (ak.contents.IndexedArray, ak.contents.IndexedOptionArray)):
-            layout = ak.to_packed(a).layout
-        # unwrap remaining wrappers that don't have offsets (e.g. VirtualArray)
-        while not hasattr(layout, "offsets"):
-            if isinstance(layout, (ak.contents.IndexedArray, ak.contents.IndexedOptionArray)):
-                return None
-            if hasattr(layout, "content"):
-                layout = layout.content
-            else:
-                return None
-        offsets = np.asarray(layout.offsets.data)
-        inner = layout.content
-        # get the raw numpy data from the NumpyArray content
-        content = np.asarray(inner.data)
-        #content = np.asarray(inner.content.data)
+        layout = _strip_option(ak.to_packed(a).layout)
+        if not (layout.is_list and layout.content.is_numpy):
+            return None
+        content = np.asarray(layout.content.data)
         if content.ndim != 1:
             return None
-        return content, offsets
+        return content, np.asarray(layout.offsets.data)
     except Exception:
         return None
 
+## CLAUDE suggestion
 
 def _pad(a, maxlen, value=0, dtype="float32"):
     if isinstance(a, np.ndarray) and a.ndim >= 2 and a.shape[1] == maxlen:
